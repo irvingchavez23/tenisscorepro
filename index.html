@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TenisScore Pro</title>
+    <meta name="description" content="Marcador de tenis profesional con estadísticas en tiempo real">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="TenisScore Pro">
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icons/icon-192.png">
+    <link rel="icon" type="image/png" href="icons/icon-192.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:ital,wght@0,400;0,600;0,800;1,400&display=swap');
+        body { font-family: 'DM Sans', sans-serif; overflow: hidden; background-color: #020617; color: white; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .shadow-3xl { filter: drop-shadow(0 40px 40px rgba(0,0,0,0.8)); }
+        .animate-spin-slow { animation: spin 8s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        @keyframes slideUp { from { transform: translateY(30px); opacity:0; } to { transform: translateY(0); opacity:1; } }
+        @keyframes fadeIn { from{opacity:0} to{opacity:1} }
+        .animate-slide-up { animation: slideUp 0.3s cubic-bezier(0.16,1,0.3,1) both; }
+        .animate-fade { animation: fadeIn 0.2s ease both; }
+        * { -webkit-tap-highlight-color: transparent; user-select: none; }
+        button:active { transform: scale(0.97); }
+        .massive-score { font-family: 'Bebas Neue', sans-serif; font-size: clamp(7rem, 30vh, 26rem); line-height: 0.85; }
+        .medium-games { font-family: 'Bebas Neue', sans-serif; font-size: clamp(3.5rem, 14vh, 11rem); line-height: 0.85; }
+        .font-display { font-family: 'Bebas Neue', sans-serif; }
+        input[type=range] { -webkit-appearance: none; background: #1e293b; height: 8px; border-radius: 4px; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 24px; width: 24px; border-radius: 50%; background: #4f46e5; cursor: pointer; }
+        .stat-bar-fill { transition: width 0.6s cubic-bezier(0.16,1,0.3,1); }
+        .text-input { background: #0f172a; border: 1.5px solid #1e293b; color: white; border-radius: 1rem; padding: 0.9rem 1.1rem; font-size: 1rem; font-weight: 600; width: 100%; outline: none; }
+        .text-input:focus { border-color: #4f46e5; }
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useCallback, useRef } = React;
+
+        const formatClock = (s) => {
+            const h = Math.floor(s/3600);
+            const m = Math.floor((s%3600)/60).toString().padStart(2,'0');
+            const sec = (s%60).toString().padStart(2,'0');
+            return h > 0 ? `${h}:${m}:${sec}` : `${m}:${sec}`;
+        };
+
+        const INITIAL_SCORE = {
+            p1: 0, p2: 0, g1: 0, g2: 0, s1: 0, s2: 0,
+            tieBreak: false, servidorIdx: 0, servidorInicialIdx: 0,
+            historialSets: [], p1BPG: 0, p1BPT: 0, p2BPG: 0, p2BPT: 0,
+            ptsTotal1: 0, ptsTotal2: 0, finalizado: false, cambioCancha: false,
+            // Tiempos de punto (en segundos)
+            tiemposPuntos: [], // array con duración de cada punto
+        };
+
+        const HISTORY_KEY = 'stadium_pro_v2';
+        const loadHistory = () => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch { return []; }};
+        const saveToHistory = (entry) => {
+            try {
+                const h = loadHistory();
+                h.unshift({ ...entry, id: Date.now() });
+                localStorage.setItem(HISTORY_KEY, JSON.stringify(h.slice(0, 30)));
+            } catch(e) {}
+        };
+
+        // Icon
+        const Icon = ({ name, size = 24, className = "" }) => {
+            const ref = useRef(null);
+            useEffect(() => {
+                if (ref.current && window.lucide) {
+                    const def = window.lucide.icons[name];
+                    if (def) {
+                        const el = window.lucide.createElement(def);
+                        el.setAttribute('width', size); el.setAttribute('height', size);
+                        if (className) el.setAttribute('class', `${el.getAttribute('class')||''} ${className}`.trim());
+                        ref.current.innerHTML = ''; ref.current.appendChild(el);
+                    }
+                }
+            }, [name, size, className]);
+            return <span ref={ref} className="inline-flex items-center justify-center leading-none"/>;
+        };
+
+        // Stat bar
+        const StatBar = ({ label, v1, v2, pct1, pct2, c1="#6366f1", c2="#94a3b8" }) => (
+            <div className="space-y-1">
+                <div className="flex justify-between items-center text-sm font-bold">
+                    <span style={{color:c1}}>{v1}</span>
+                    <span className="text-slate-500 text-xs uppercase tracking-widest">{label}</span>
+                    <span style={{color:c2}}>{v2}</span>
+                </div>
+                <div className="flex h-2 rounded-full overflow-hidden gap-px">
+                    <div className="stat-bar-fill rounded-l-full" style={{width:`${pct1}%`,background:c1}}/>
+                    <div className="stat-bar-fill rounded-r-full" style={{width:`${pct2}%`,background:c2}}/>
+                </div>
+            </div>
+        );
+
+        // Calcula stats de tiempo a partir del array de duraciones
+        const calcStatsTime = (tiempos) => {
+            if (!tiempos || tiempos.length === 0) return { fastest:0, longest:0, avg:0, total: tiempos.length };
+            return {
+                fastest: Math.min(...tiempos),
+                longest: Math.max(...tiempos),
+                avg: tiempos.reduce((a,b)=>a+b,0) / tiempos.length,
+                total: tiempos.length,
+            };
+        };
+
+        // Export to image
+        const exportCard = (puntos, jugadores, tiempoPartido, isDoubles) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 800; canvas.height = 420;
+            const ctx = canvas.getContext('2d');
+            const t1 = isDoubles ? `${jugadores.p1a} / ${jugadores.p1b}` : jugadores.p1a;
+            const t2 = isDoubles ? `${jugadores.p2a} / ${jugadores.p2b}` : jugadores.p2a;
+            const st = calcStatsTime(puntos.tiemposPuntos);
+
+            ctx.fillStyle = '#020617'; ctx.fillRect(0,0,800,420);
+            const grad = ctx.createLinearGradient(0,0,800,0);
+            grad.addColorStop(0,'#4f46e5'); grad.addColorStop(1,'#7c3aed');
+            ctx.fillStyle = grad; ctx.fillRect(0,0,800,5);
+
+            ctx.fillStyle = '#4f46e5'; ctx.font = 'bold 11px sans-serif';
+            ctx.fillText('STADIUM PRO · RESULTADO FINAL', 40, 38);
+            ctx.fillStyle = '#334155'; ctx.font = '11px sans-serif';
+            ctx.textAlign = 'right'; ctx.fillText(formatClock(tiempoPartido) + ' · ' + new Date().toLocaleDateString('es-MX'), 760, 38); ctx.textAlign = 'left';
+
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 38px sans-serif';
+            ctx.fillText(t1.toUpperCase(), 40, 100);
+            ctx.fillStyle = '#6366f1'; ctx.font = 'bold 68px sans-serif';
+            ctx.textAlign = 'right'; ctx.fillText(String(puntos.s1), 760, 108); ctx.textAlign = 'left';
+            ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(40,128); ctx.lineTo(760,128); ctx.stroke();
+            ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 38px sans-serif';
+            ctx.fillText(t2.toUpperCase(), 40, 192);
+            ctx.fillStyle = '#475569'; ctx.font = 'bold 68px sans-serif';
+            ctx.textAlign = 'right'; ctx.fillText(String(puntos.s2), 760, 200); ctx.textAlign = 'left';
+
+            puntos.historialSets.forEach((s,i) => {
+                const x = 40 + i*105;
+                ctx.fillStyle = '#0f172a';
+                ctx.beginPath(); if(ctx.roundRect) ctx.roundRect(x,218,88,52,7); else ctx.rect(x,218,88,52); ctx.fill();
+                ctx.font = 'bold 9px sans-serif'; ctx.fillStyle = '#4f46e5'; ctx.textAlign = 'center';
+                ctx.fillText('SET '+(i+1), x+44, 233);
+                ctx.font = 'bold 18px sans-serif';
+                ctx.fillStyle = s.p1>s.p2?'#6366f1':'#334155'; ctx.fillText(String(s.p1), x+24, 252);
+                ctx.fillStyle = '#475569'; ctx.fillText('–', x+44, 252);
+                ctx.fillStyle = s.p2>s.p1?'#94a3b8':'#334155'; ctx.fillText(String(s.p2), x+64, 252);
+                if (s.duracion) { ctx.fillStyle='#334155'; ctx.font='9px sans-serif'; ctx.fillText(formatClock(s.duracion), x+44, 266); }
+                ctx.textAlign = 'left';
+            });
+
+            ctx.fillStyle = '#0f172a';
+            if(ctx.roundRect) ctx.roundRect(40,286,720,108,12); else ctx.rect(40,286,720,108); ctx.fill();
+            const stats = [
+                {l:'Puntos', v:`${puntos.ptsTotal1} – ${puntos.ptsTotal2}`},
+                {l:'Break pts', v:`${puntos.p1BPG}/${puntos.p1BPT} – ${puntos.p2BPG}/${puntos.p2BPT}`},
+                {l:'Duración', v:formatClock(tiempoPartido)},
+                {l:'Pt más rápido', v:st.fastest>0?formatClock(st.fastest):'-'},
+                {l:'Pt más largo', v:st.longest>0?formatClock(st.longest):'-'},
+                {l:'Promedio pt', v:st.avg>0?formatClock(Math.round(st.avg)):'-'},
+            ];
+            stats.forEach((s,i) => {
+                const x = 72 + i*128;
+                ctx.fillStyle = '#4f46e5'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(s.l.toUpperCase(), x, 312);
+                ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 15px sans-serif';
+                ctx.fillText(s.v, x, 334); ctx.textAlign = 'left';
+            });
+            ctx.fillStyle = '#1e293b'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+            ctx.fillText('Creado con TenisScore Pro', 400, 412); ctx.textAlign = 'left';
+
+            const link = document.createElement('a');
+            link.download = `partido_${t1.replace(/[\s\/]/g,'_')}_vs_${t2.replace(/[\s\/]/g,'_')}.png`;
+            link.href = canvas.toDataURL('image/png'); link.click();
+        };
+
+        // Point type modal
+        const PointTypeModal = ({ onSelect, onClose }) => {
+            const types = [
+                { id:'winner', label:'Winner', icon:'Zap', color:'#22c55e', bg:'rgba(5,46,22,0.9)' },
+                { id:'ace', label:'Ace', icon:'Star', color:'#f59e0b', bg:'rgba(28,20,2,0.9)' },
+                { id:'error', label:'Error rival', icon:'Target', color:'#6366f1', bg:'rgba(30,27,75,0.9)' },
+                { id:'df', label:'Doble Falta', icon:'AlertTriangle', color:'#ef4444', bg:'rgba(45,10,10,0.9)' },
+                { id:'normal', label:'Normal', icon:'Circle', color:'#64748b', bg:'rgba(15,23,42,0.9)' },
+            ];
+            return (
+                <div className="fixed inset-0 z-[2000] flex items-end" onClick={onClose}>
+                    <div className="w-full animate-slide-up" onClick={e=>e.stopPropagation()}>
+                        <div className="bg-slate-900/98 backdrop-blur-xl border-t border-white/10 rounded-t-[2rem] p-6 pb-10">
+                            <div className="w-12 h-1 bg-white/20 rounded-full mx-auto mb-5"/>
+                            <p className="text-center text-slate-400 text-xs font-bold uppercase tracking-widest mb-5">¿Cómo se ganó el punto?</p>
+                            <div className="grid grid-cols-5 gap-3">
+                                {types.map(tp => (
+                                    <button key={tp.id} onClick={()=>onSelect(tp.id)}
+                                        className="flex flex-col items-center gap-2 p-4 rounded-2xl border border-white/5 transition-all active:scale-90"
+                                        style={{background:tp.bg}}>
+                                        <Icon name={tp.icon} size={28} className="" style={{color:tp.color}}/>
+                                        <span className="text-xs font-bold text-center leading-tight" style={{color:tp.color}}>{tp.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Stats panel — solo estadísticas reales medibles
+        const StatsPanel = ({ puntos, jugadores, tiempoPartido, isDoubles, onClose, onExport }) => {
+            const t1 = isDoubles ? `${jugadores.p1a}/${jugadores.p1b}` : jugadores.p1a;
+            const t2 = isDoubles ? `${jugadores.p2a}/${jugadores.p2b}` : jugadores.p2a;
+            const st = calcStatsTime(puntos.tiemposPuntos);
+            const p = (a,b) => { const t=(a+b)||1; return [Math.round(a/t*100), Math.round(b/t*100)]; };
+            const [p1t, p2t] = p(puntos.ptsTotal1, puntos.ptsTotal2);
+            const [pb1, pb2] = p(puntos.p1BPG, puntos.p2BPG);
+
+            const StatCard = ({ icon, label, value, sub, color="#6366f1" }) => (
+                <div className="bg-slate-900/80 rounded-2xl p-4 border border-white/5 flex flex-col gap-1">
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                        <Icon name={icon} size={13} className="text-slate-500"/>
+                        <span className="text-slate-500 text-xs uppercase tracking-widest font-bold">{label}</span>
+                    </div>
+                    <div className="font-display text-3xl" style={{color}}>{value}</div>
+                    {sub && <div className="text-slate-600 text-xs">{sub}</div>}
+                </div>
+            );
+
+            return (
+                <div className="fixed inset-0 bg-black/97 z-[1100] flex flex-col animate-fade">
+                    {/* Header */}
+                    <div className="bg-gradient-to-r from-indigo-950 to-slate-900 px-6 py-4 flex justify-between items-center border-b border-white/10 shrink-0">
+                        <div className="flex items-center gap-3">
+                            <Icon name="BarChart3" size={22} className="text-indigo-400"/>
+                            <span className="font-display text-2xl tracking-widest">ESTADÍSTICAS</span>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={onExport} className="h-9 px-4 bg-white/10 border border-white/10 rounded-xl flex items-center gap-2 text-xs font-bold">
+                                <Icon name="Download" size={14}/> Exportar
+                            </button>
+                            <button onClick={onClose} className="h-9 w-9 bg-white/10 rounded-xl flex items-center justify-center">
+                                <Icon name="X" size={18}/>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto no-scrollbar p-5 space-y-4">
+
+                        {/* Marcador */}
+                        <div className="bg-slate-900/80 rounded-2xl p-5 flex items-center justify-between border border-white/5">
+                            <div className="text-left">
+                                <div className="text-indigo-400 font-bold text-xs truncate max-w-[30vw] mb-1">{t1}</div>
+                                <div className="font-display text-6xl text-indigo-400 leading-none">{puntos.s1}</div>
+                            </div>
+                            <div className="text-center space-y-1">
+                                <div className="text-slate-500 text-xs uppercase tracking-widest">Duración partido</div>
+                                <div className="font-display text-2xl text-white">{formatClock(tiempoPartido)}</div>
+                                <div className="flex gap-2 justify-center mt-1">
+                                    {puntos.historialSets.map((s,i)=>(
+                                        <div key={i} className="text-center">
+                                            <div className="text-slate-600 text-[10px] uppercase tracking-wider">S{i+1}</div>
+                                            <div className="font-bold text-xs">
+                                                <span className={s.p1>s.p2?'text-indigo-400':'text-slate-600'}>{s.p1}</span>
+                                                <span className="text-slate-700 mx-0.5">–</span>
+                                                <span className={s.p2>s.p1?'text-white':'text-slate-600'}>{s.p2}</span>
+                                            </div>
+                                            {s.duracion && <div className="text-slate-600 text-[10px]">{formatClock(s.duracion)}</div>}
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="text-right">
+                                <div className="text-slate-400 font-bold text-xs truncate max-w-[30vw] mb-1">{t2}</div>
+                                <div className="font-display text-6xl text-slate-300 leading-none">{puntos.s2}</div>
+                            </div>
+                        </div>
+
+                        {/* Puntos jugados */}
+                        <div className="bg-slate-900/60 rounded-2xl p-5 border border-white/5 space-y-4">
+                            <div className="text-slate-500 text-xs uppercase tracking-widest font-bold">Puntos</div>
+                            <StatBar label="Puntos totales" v1={puntos.ptsTotal1} v2={puntos.ptsTotal2} pct1={p1t} pct2={p2t}/>
+                            <StatBar label="Break points conv." v1={`${puntos.p1BPG}/${puntos.p1BPT}`} v2={`${puntos.p2BPG}/${puntos.p2BPT}`} pct1={pb1} pct2={pb2} c1="#a855f7" c2="#c084fc"/>
+                        </div>
+
+                        {/* Tiempos de punto */}
+                        <div className="bg-slate-900/60 rounded-2xl p-5 border border-white/5">
+                            <div className="text-slate-500 text-xs uppercase tracking-widest font-bold mb-4">Tiempos por punto</div>
+                            {st.total === 0
+                                ? <p className="text-slate-600 text-sm text-center py-4">Sin puntos registrados aún</p>
+                                : <div className="grid grid-cols-2 gap-3">
+                                    <div className="bg-slate-800/60 rounded-xl p-4 text-center">
+                                        <div className="text-slate-500 text-xs uppercase tracking-widest mb-1">Promedio</div>
+                                        <div className="font-display text-3xl text-white">{formatClock(Math.round(st.avg))}</div>
+                                        <div className="text-slate-600 text-xs mt-1">{st.total} puntos</div>
+                                    </div>
+                                    <div className="bg-slate-800/60 rounded-xl p-4 text-center">
+                                        <div className="text-slate-500 text-xs uppercase tracking-widest mb-1">Más rápido</div>
+                                        <div className="font-display text-3xl text-green-400">{formatClock(st.fastest)}</div>
+                                        <div className="text-slate-600 text-xs mt-1">punto más corto</div>
+                                    </div>
+                                    <div className="bg-slate-800/60 rounded-xl p-4 text-center">
+                                        <div className="text-slate-500 text-xs uppercase tracking-widest mb-1">Más largo</div>
+                                        <div className="font-display text-3xl text-amber-400">{formatClock(st.longest)}</div>
+                                        <div className="text-slate-600 text-xs mt-1">punto más largo</div>
+                                    </div>
+                                    <div className="bg-slate-800/60 rounded-xl p-4 text-center">
+                                        <div className="text-slate-500 text-xs uppercase tracking-widest mb-1">Tiempo en juego</div>
+                                        <div className="font-display text-3xl text-indigo-400">{formatClock(puntos.tiemposPuntos.reduce((a,b)=>a+b,0))}</div>
+                                        <div className="text-slate-600 text-xs mt-1">de {formatClock(tiempoPartido)} total</div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        {/* Sets */}
+                        {puntos.historialSets.length > 0 && (
+                            <div className="bg-slate-900/60 rounded-2xl p-5 border border-white/5">
+                                <div className="text-slate-500 text-xs uppercase tracking-widest font-bold mb-4">Sets</div>
+                                <div className="space-y-3">
+                                    {puntos.historialSets.map((s,i) => (
+                                        <div key={i} className="flex items-center justify-between bg-slate-800/40 rounded-xl px-4 py-3">
+                                            <span className="text-slate-400 text-xs font-bold uppercase tracking-wider">Set {i+1}</span>
+                                            <div className="flex items-center gap-2">
+                                                <span className={`font-display text-2xl ${s.p1>s.p2?'text-indigo-400':'text-slate-600'}`}>{s.p1}</span>
+                                                <span className="text-slate-700 font-display">–</span>
+                                                <span className={`font-display text-2xl ${s.p2>s.p1?'text-white':'text-slate-600'}`}>{s.p2}</span>
+                                            </div>
+                                            <span className="text-slate-500 text-sm font-mono">{s.duracion ? formatClock(s.duracion) : '—'}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // History panel
+        const HistoryPanel = ({ onClose }) => {
+            const [history, setHistory] = useState(loadHistory);
+            return (
+                <div className="fixed inset-0 bg-black/97 z-[1200] flex flex-col animate-fade">
+                    <div className="bg-slate-900 px-8 py-5 flex justify-between items-center border-b border-white/10 shrink-0">
+                        <div className="flex items-center gap-3">
+                            <Icon name="History" size={24} className="text-indigo-400"/>
+                            <span className="font-display text-3xl tracking-widest">HISTORIAL</span>
+                        </div>
+                        <div className="flex gap-3">
+                            {history.length > 0 && (
+                                <button onClick={()=>{ localStorage.removeItem(HISTORY_KEY); setHistory([]); }}
+                                    className="h-9 px-4 bg-red-900/40 text-red-400 rounded-xl text-xs font-bold border border-red-800/40">
+                                    Borrar todo
+                                </button>
+                            )}
+                            <button onClick={onClose} className="h-10 w-10 bg-white/10 rounded-xl flex items-center justify-center">
+                                <Icon name="X" size={20}/>
+                            </button>
+                        </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto no-scrollbar p-5 space-y-3">
+                        {history.length === 0 && (
+                            <div className="flex flex-col items-center justify-center h-64 gap-4 opacity-25">
+                                <Icon name="Database" size={56} className="text-slate-600"/>
+                                <p className="text-slate-500 text-sm font-bold uppercase tracking-widest">Sin partidos guardados</p>
+                                <p className="text-slate-600 text-xs">Los partidos finalizados se guardan aquí</p>
+                            </div>
+                        )}
+                        {history.map(h => (
+                            <div key={h.id} className="bg-gradient-to-br from-slate-900 to-indigo-950/40 rounded-2xl p-5 border border-indigo-500/15">
+                                <div className="flex justify-between items-start mb-3">
+                                    <div className="flex-1 min-w-0">
+                                        <span className="font-display text-xl text-white tracking-wide">{h.t1}</span>
+                                        <span className="text-slate-600 mx-2 font-display text-sm">VS</span>
+                                        <span className="font-display text-xl text-slate-400 tracking-wide">{h.t2}</span>
+                                    </div>
+                                    <span className="text-slate-600 text-xs ml-3 shrink-0">{new Date(h.id).toLocaleDateString('es-MX',{day:'numeric',month:'short'})}</span>
+                                </div>
+                                <div className="flex items-center gap-5 mb-3">
+                                    <div className="flex gap-3">
+                                        {h.sets.map((s,i)=>(
+                                            <div key={i} className="text-center bg-white/5 px-3 py-1.5 rounded-xl">
+                                                <div className="text-indigo-400/50 text-[9px] font-bold uppercase">S{i+1}</div>
+                                                <div className="font-display text-lg leading-none">
+                                                    <span className={s.p1>s.p2?'text-indigo-400':'text-slate-600'}>{s.p1}</span>
+                                                    <span className="text-slate-700 mx-0.5 text-sm">–</span>
+                                                    <span className={s.p2>s.p1?'text-white':'text-slate-600'}>{s.p2}</span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div className="ml-auto text-right">
+                                        <div className="text-indigo-400 font-bold text-sm">{h.winner}</div>
+                                        <div className="text-slate-600 text-xs mt-0.5">⏱ {formatClock(h.duration)}</div>
+                                    </div>
+                                </div>
+                                {h.stats && (
+                                    <div className="grid grid-cols-4 gap-2 text-center border-t border-white/5 pt-3">
+                                        {[
+                                            {l:'Puntos',v:`${h.stats.ptsTotal1||0}–${h.stats.ptsTotal2||0}`},
+                                            {l:'BP',v:`${h.stats.p1BPG||0}/${h.stats.p1BPT||0}–${h.stats.p2BPG||0}/${h.stats.p2BPT||0}`},
+                                            {l:'Pt prom.',v:h.stats.avgPt>0?formatClock(h.stats.avgPt):'-'},
+                                            {l:'Pt largo',v:h.stats.longest>0?formatClock(h.stats.longest):'-'},
+                                        ].map(s=>(
+                                            <div key={s.l}>
+                                                <div className="text-indigo-400/50 text-[9px] font-bold uppercase tracking-widest">{s.l}</div>
+                                                <div className="text-white text-xs font-bold mt-0.5">{s.v}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // ─── MAIN APP ───────────────────────────────────────────────────
+        const App = () => {
+
+            const [partidoIniciado, setPartidoIniciado] = useState(false);
+            const [isDoubles, setIsDoubles] = useState(false);
+            const [jugadores, setJugadores] = useState({ p1a:"Jugador 1", p1b:"Socio 1", p2a:"Jugador 2", p2b:"Socio 2" });
+            const [quienSacaPrimero, setQuienSacaPrimero] = useState(0);
+            const [isPortrait, setIsPortrait] = useState(window.innerHeight > window.innerWidth);
+            const [puntos, setPuntos] = useState(INITIAL_SCORE);
+            const [tiempoPartido, setTiempoPartido] = useState(0);
+            const [tiempoSet, setTiempoSet] = useState(0);
+            const [historialAcciones, setHistorialAcciones] = useState([]);
+            const [voiceSettings, setVoiceSettings] = useState({ volume:1, rate:1, pitch:1 });
+            const [mostrarStats, setMostrarStats] = useState(false);
+            const [mostrarHistory, setMostrarHistory] = useState(false);
+            const [mostrarReset, setMostrarReset] = useState(false);
+            const [mostrarAjustes, setMostrarAjustes] = useState(false);
+            const [mostrarBT, setMostrarBT] = useState(false);
+            const [btLog, setBtLog] = useState([]);
+            const [modoArbitro, setModoArbitro] = useState(false);
+            const [pendingPoint, setPendingPoint] = useState(null);
+            const modoArbitroRef = useRef(modoArbitro);
+            const [controlConectado, setControlConectado] = useState(false);
+            const [mapeo, setMapeo] = useState({ p1:{t:'btn',v:0}, p2:{t:'btn',v:1}, undo:{t:'btn',v:8} });
+            const [objMapeo, setObjMapeo] = useState(null);
+            const lastButtonsState = useRef({});
+            const puntosRef = useRef(puntos);
+            const partidoIniciadoRef = useRef(partidoIniciado);
+            const mapeoRef = useRef(mapeo);
+            const objMapeoRef = useRef(objMapeo);
+            const voiceRef = useRef(voiceSettings);
+            const tiempoSetRef = useRef(tiempoSet);
+            const tiempoPartidoRef = useRef(tiempoPartido);
+            const puntoInicioRef = useRef(null); // timestamp cuando empezó el punto actual
+            const inicioSetRef = useRef(0);      // segundos de partido al inicio del set actual
+
+            useEffect(() => {
+                puntosRef.current = puntos; partidoIniciadoRef.current = partidoIniciado;
+                mapeoRef.current = mapeo; objMapeoRef.current = objMapeo;
+                voiceRef.current = voiceSettings; tiempoSetRef.current = tiempoSet;
+                tiempoPartidoRef.current = tiempoPartido;
+                modoArbitroRef.current = modoArbitro;
+            });
+
+            useEffect(() => {
+                const h = () => setIsPortrait(window.innerHeight > window.innerWidth);
+                window.addEventListener('resize', h); return () => window.removeEventListener('resize', h);
+            }, []);
+
+            const team1Name = isDoubles ? `${jugadores.p1a}/${jugadores.p1b}` : jugadores.p1a;
+            const team2Name = isDoubles ? `${jugadores.p2a}/${jugadores.p2b}` : jugadores.p2a;
+
+            const hablar = useCallback((msg) => {
+                if ('speechSynthesis' in window) {
+                    window.speechSynthesis.cancel();
+                    const ut = new SpeechSynthesisUtterance(msg);
+                    ut.lang = 'es-ES'; ut.volume = voiceRef.current.volume;
+                    ut.rate = voiceRef.current.rate; ut.pitch = voiceRef.current.pitch;
+                    window.speechSynthesis.speak(ut);
+                }
+            }, []);
+
+            const obtenerNombreServidor = useCallback((idx) => {
+                const arr = [jugadores.p1a, jugadores.p2a, jugadores.p1b, jugadores.p2b];
+                return arr[idx % (isDoubles ? 4 : 2)] || "Servidor";
+            }, [jugadores, isDoubles]);
+
+            const determinarPuntoCritico = useCallback((s) => {
+                const check = (n) => {
+                    const pP=n===1?s.p1:s.p2, oP=n===1?s.p2:s.p1;
+                    const pG=n===1?s.g1:s.g2, oG=n===1?s.g2:s.g1, pS=n===1?s.s1:s.s2;
+                    const winsG = s.tieBreak?(pP>=6&&pP>oP):(pP===3&&oP<3)||pP===4;
+                    if (winsG) {
+                        const winsS = s.tieBreak||((pG>=5&&pG>oG)&&!(pG===6&&oG===5));
+                        if (winsS) return pS===1?"Punto de partido. ":"Punto de set. ";
+                    }
+                    return "";
+                };
+                return check(1)||check(2)||"";
+            }, []);
+
+            const ganarSet = useCallback((s, ganador) => {
+                const setDuracion = tiempoPartidoRef.current - inicioSetRef.current;
+                inicioSetRef.current = tiempoPartidoRef.current;
+                const res = { p1: s.tieBreak&&ganador===1?7:s.g1, p2: s.tieBreak&&ganador===2?7:s.g2, duracion: setDuracion };
+                const next = { ...s, historialSets:[...s.historialSets, res], g1:0, g2:0, p1:0, p2:0, tieBreak:false, cambioCancha:false };
+                setTiempoSet(0);
+                ganador===1 ? next.s1++ : next.s2++;
+                const winName = ganador===1?team1Name:team2Name;
+                hablar((next.s1===2||next.s2===2?"Juego, set y partido, ":"Juego y set para ")+winName);
+                if (next.s1===2||next.s2===2) {
+                    next.finalizado = true;
+                    const st = calcStatsTime(next.tiemposPuntos);
+                    saveToHistory({
+                        t1: team1Name, t2: team2Name,
+                        sets: next.historialSets,
+                        winner: winName,
+                        duration: tiempoPartidoRef.current,
+                        stats: {
+                            ptsTotal1: next.ptsTotal1, ptsTotal2: next.ptsTotal2,
+                            p1BPG: next.p1BPG, p1BPT: next.p1BPT,
+                            p2BPG: next.p2BPG, p2BPT: next.p2BPT,
+                            avgPt: Math.round(st.avg), fastest: st.fastest, longest: st.longest,
+                        }
+                    });
+                }
+                return next;
+            }, [team1Name, team2Name, hablar]);
+
+            const ganarJuego = useCallback((s, ganador) => {
+                const srv1 = s.servidorIdx%2===0;
+                if (ganador===1&&!srv1) s.p1BPG++;
+                if (ganador===2&&srv1) s.p2BPG++;
+                ganador===1 ? s.g1++ : s.g2++;
+                s.p1=0; s.p2=0;
+                const totalG = s.g1+s.g2;
+                s.servidorIdx = (s.servidorInicialIdx+totalG)%(isDoubles?4:2);
+                if (totalG%2!==0) { s.cambioCancha=true; hablar("Cambio de lado"); }
+                if (s.g1===6&&s.g2===6) { s.tieBreak=true; hablar("Tie break"); return s; }
+                if ((s.g1>=6&&(s.g1-s.g2)>=2)||s.g1===7) return ganarSet(s,1);
+                if ((s.g2>=6&&(s.g2-s.g1)>=2)||s.g2===7) return ganarSet(s,2);
+                const lbls=["0","15","30","40","AD"];
+                hablar(determinarPuntoCritico(s)+(s.servidorIdx%2===0?`${lbls[s.p1]||s.p1} a ${lbls[s.p2]||s.p2}`:`${lbls[s.p2]||s.p2} a ${lbls[s.p1]||s.p1}`));
+                return s;
+            }, [isDoubles, ganarSet, hablar, determinarPuntoCritico]);
+
+            const addPoint = useCallback((eq) => {
+                if (puntosRef.current.finalizado) return;
+                // Registrar duración del punto actual
+                const ahora = Date.now();
+                const durPunto = puntoInicioRef.current ? Math.round((ahora - puntoInicioRef.current) / 1000) : 0;
+                puntoInicioRef.current = ahora;
+
+                setHistorialAcciones(prev=>[...prev, JSON.parse(JSON.stringify(puntosRef.current))]);
+                setPuntos(prev => {
+                    let s = { ...prev, cambioCancha:false };
+                    eq===1?s.ptsTotal1++:s.ptsTotal2++;
+                    if (durPunto > 0) s.tiemposPuntos = [...(s.tiemposPuntos||[]), durPunto];
+                    if (!s.tieBreak) {
+                        const srv1=s.servidorIdx%2===0;
+                        if(!srv1&&((s.p1===3&&s.p2<3)||s.p1===4)) s.p1BPT++;
+                        if(srv1&&((s.p2===3&&s.p1<3)||s.p2===4)) s.p2BPT++;
+                        // Break point convertido
+                        const bp1=!srv1&&((prev.p1===3&&prev.p2<3)||prev.p1===4)&&eq===1;
+                        const bp2=srv1&&((prev.p2===3&&prev.p1<3)||prev.p2===4)&&eq===2;
+                        if(bp1) s.p1BPG++;
+                        if(bp2) s.p2BPG++;
+                    }
+                    if (s.tieBreak) {
+                        eq===1?s.p1++:s.p2++;
+                        const tot=s.p1+s.p2;
+                        s.servidorIdx=(s.servidorInicialIdx+Math.floor((tot+1)/2))%(isDoubles?4:2);
+                        if(tot%6===0){s.cambioCancha=true;hablar("Cambio de lado");}
+                        if(s.p1>=7&&(s.p1-s.p2)>=2) return ganarSet(s,1);
+                        if(s.p2>=7&&(s.p2-s.p1)>=2) return ganarSet(s,2);
+                    } else {
+                        if(eq===1){
+                            if(s.p1===4||(s.p1===3&&s.p2<3)) return ganarJuego(s,1);
+                            if(s.p1===3&&s.p2===3) s.p1=4;
+                            else if(s.p1===3&&s.p2===4) s.p2=3;
+                            else s.p1++;
+                        } else {
+                            if(s.p2===4||(s.p2===3&&s.p1<3)) return ganarJuego(s,2);
+                            if(s.p2===3&&s.p1===3) s.p2=4;
+                            else if(s.p2===3&&s.p1===4) s.p1=3;
+                            else s.p2++;
+                        }
+                    }
+                    const lbls=["0","15","30","40","AD"];
+                    hablar(determinarPuntoCritico(s)+(s.servidorIdx%2===0?`${lbls[s.p1]} a ${lbls[s.p2]}`:`${lbls[s.p2]} a ${lbls[s.p1]}`));
+                    return {...s};
+                });
+            }, [isDoubles, ganarJuego, ganarSet, hablar, determinarPuntoCritico]);
+
+            const undo = useCallback(() => {
+                if (historialAcciones.length===0) return;
+                setPuntos(historialAcciones[historialAcciones.length-1]);
+                setHistorialAcciones(prev=>prev.slice(0,-1));
+                hablar("Punto deshecho");
+            }, [historialAcciones, hablar]);
+
+            // Gamepad
+            useEffect(() => {
+                let raf;
+                const update = () => {
+                    const gps = navigator.getGamepads();
+                    if (gps[0]) {
+                        if (!controlConectado) setControlConectado(true);
+                        gps[0].buttons.forEach((b,i) => {
+                            const isP=b.pressed, wasP=lastButtonsState.current[i]||false;
+                            if (isP&&!wasP) {
+                                if (objMapeoRef.current) { setMapeo(p=>({...p,[objMapeoRef.current]:{t:'btn',v:i}})); setObjMapeo(null); hablar("Ok"); }
+                                else if (partidoIniciadoRef.current&&!puntosRef.current.finalizado) {
+                                    const m=mapeoRef.current;
+                                    if(m.p1.v===i) modoArbitroRef.current ? setPendingPoint(1) : addPoint(1);
+                                    if(m.p2.v===i) modoArbitroRef.current ? setPendingPoint(2) : addPoint(2);
+                                    if(m.undo.v===i) undo();
+                                }
+                            }
+                            lastButtonsState.current[i]=isP;
+                        });
+                    }
+                    raf = requestAnimationFrame(update);
+                };
+                raf = requestAnimationFrame(update);
+                return () => cancelAnimationFrame(raf);
+            }, [undo, hablar, controlConectado]);
+
+            // Teclado Bluetooth (AB Shutter3)
+            // Botón arriba (iOS) → VolumeUp / ArrowUp / Enter
+            // Botón abajo (Android) → VolumeDown / ArrowDown / ' '
+            const lastKeyTime = useRef(0);
+            const lastKeyCode = useRef('');
+            const dobleClicTimer = useRef(null);
+
+            useEffect(() => {
+                const DOBLE_CLIC_MS = 400;
+
+                const onKey = (e) => {
+                    const key = e.key;
+                    const ahora = Date.now();
+
+                    // Log para diagnóstico BT
+                    setBtLog(prev => [{key, code: e.code, ts: ahora}, ...prev].slice(0, 8));
+
+                    // Teclas del botón ABAJO → Undo
+                    const esBajar = ['VolumeDown','ArrowDown',' ','MediaPlayPause'].includes(key);
+                    // Teclas del botón ARRIBA → Punto (simple o doble)
+                    const esSubir = ['VolumeUp','ArrowUp','Enter','MediaNextTrack'].includes(key);
+
+                    if (!partidoIniciadoRef.current || puntosRef.current.finalizado) return;
+
+                    if (esBajar) {
+                        e.preventDefault();
+                        undo();
+                        return;
+                    }
+
+                    if (esSubir) {
+                        e.preventDefault();
+                        const mismaTecla = key === lastKeyCode.current;
+                        const dentroDeVentana = (ahora - lastKeyTime.current) < DOBLE_CLIC_MS;
+
+                        if (mismaTecla && dentroDeVentana) {
+                            // Doble clic → Jugador 2
+                            clearTimeout(dobleClicTimer.current);
+                            lastKeyTime.current = 0;
+                            lastKeyCode.current = '';
+                            if (modoArbitroRef.current) setPendingPoint(2); else addPoint(2);
+                        } else {
+                            // Primer clic → esperar para ver si hay doble
+                            lastKeyTime.current = ahora;
+                            lastKeyCode.current = key;
+                            clearTimeout(dobleClicTimer.current);
+                            dobleClicTimer.current = setTimeout(() => {
+                                // Solo un clic → Jugador 1
+                                lastKeyTime.current = 0;
+                                lastKeyCode.current = '';
+                                if (modoArbitroRef.current) setPendingPoint(1); else addPoint(1);
+                            }, DOBLE_CLIC_MS);
+                        }
+                    }
+                };
+
+                window.addEventListener('keydown', onKey);
+                return () => {
+                    window.removeEventListener('keydown', onKey);
+                    clearTimeout(dobleClicTimer.current);
+                };
+            }, [undo, addPoint]);
+
+            // Timer
+            useEffect(() => {
+                let id;
+                if (partidoIniciado && !puntos.finalizado) {
+                    id = setInterval(()=>{ setTiempoPartido(v=>v+1); setTiempoSet(v=>v+1); }, 1000);
+                }
+                return () => clearInterval(id);
+            }, [partidoIniciado, puntos.finalizado]);
+
+            // Portrait
+            if (isPortrait && partidoIniciado) return (
+                <div className="h-screen w-screen bg-slate-950 flex flex-col items-center justify-center text-white p-10 text-center">
+                    <Icon name="RotateCcw" size={80} className="text-indigo-400 mb-6 animate-spin-slow"/>
+                    <h2 className="font-display text-5xl tracking-widest">Gira el dispositivo</h2>
+                </div>
+            );
+
+            // ─── SETUP ───────────────────────────────────────────────
+            if (!partidoIniciado) return (
+                <div className="h-screen w-screen bg-slate-950 flex items-center justify-center overflow-hidden">
+                    {/* Layout landscape: izquierda branding + derecha form */}
+                    <div className="w-full h-full flex">
+
+                        {/* LEFT — Branding */}
+                        <div className="flex flex-col justify-between items-start p-8 w-2/5 shrink-0">
+                            <div>
+                                <h1 className="font-display text-5xl tracking-widest leading-none text-white">STADIUM<span className="text-indigo-500">PRO</span></h1>
+                                <p className="text-slate-500 text-xs font-bold uppercase tracking-widest mt-1">Tennis Scoreboard</p>
+                            </div>
+                            <div className="space-y-2 w-full">
+                                <button onClick={()=>setMostrarHistory(true)}
+                                    className="w-full flex items-center gap-2 px-4 py-3 bg-white/5 hover:bg-white/10 rounded-2xl text-slate-400 font-bold text-sm transition-colors border border-white/10">
+                                    <Icon name="History" size={16}/> Historial
+                                </button>
+                                <button onClick={()=>setMostrarAjustes(true)}
+                                    className="w-full flex items-center gap-2 px-4 py-3 bg-white/5 hover:bg-white/10 rounded-2xl text-slate-400 font-bold text-sm transition-colors border border-white/10">
+                                    <Icon name="Settings" size={16}/> Ajustes
+                                </button>
+                                <button onClick={()=>setMostrarBT(true)}
+                                    className="w-full flex items-center gap-2 px-4 py-3 bg-indigo-600/10 hover:bg-indigo-600/20 rounded-2xl text-indigo-400 font-bold text-sm transition-colors border border-indigo-500/20">
+                                    <Icon name="Bluetooth" size={16}/> Bluetooth
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Divider */}
+                        <div className="w-px bg-white/10 my-8 shrink-0"/>
+
+                        {/* RIGHT — Form */}
+                        <div className="flex-1 flex flex-col justify-center p-8 gap-4">
+
+                            {/* Individual / Dobles */}
+                            <div className="flex bg-white/5 p-1 rounded-2xl border border-white/10">
+                                <button onClick={()=>setIsDoubles(false)} className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition-all ${!isDoubles?'bg-white text-indigo-600 shadow':'text-slate-400'}`}>Individual</button>
+                                <button onClick={()=>setIsDoubles(true)} className={`flex-1 py-2.5 rounded-xl font-bold text-sm transition-all ${isDoubles?'bg-white text-indigo-600 shadow':'text-slate-400'}`}>Dobles</button>
+                            </div>
+
+                            {/* Nombres */}
+                            <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-2">
+                                    <input className="text-input" value={jugadores.p1a} onChange={e=>setJugadores({...jugadores,p1a:e.target.value})} placeholder="Jugador 1"/>
+                                    {isDoubles && <input className="text-input" value={jugadores.p1b} onChange={e=>setJugadores({...jugadores,p1b:e.target.value})} placeholder="Socio 1"/>}
+                                </div>
+                                <div className="space-y-2">
+                                    <input className="text-input" value={jugadores.p2a} onChange={e=>setJugadores({...jugadores,p2a:e.target.value})} placeholder="Jugador 2"/>
+                                    {isDoubles && <input className="text-input" value={jugadores.p2b} onChange={e=>setJugadores({...jugadores,p2b:e.target.value})} placeholder="Socio 2"/>}
+                                </div>
+                            </div>
+
+                            {/* Quién saca */}
+                            <div>
+                                <p className="text-slate-500 text-xs font-bold uppercase tracking-widest mb-2">¿Quién saca primero?</p>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {[jugadores.p1a, jugadores.p2a].map((name,i)=>(
+                                        <button key={i} onClick={()=>setQuienSacaPrimero(i)}
+                                            className={`py-3 rounded-2xl font-bold text-sm transition-all border-2 ${quienSacaPrimero===i?'bg-indigo-600 text-white border-indigo-600':'bg-white/5 text-slate-400 border-white/10'}`}>
+                                            {name||`Jugador ${i+1}`}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* Empezar */}
+                            <button onClick={()=>{
+                                setPuntos(v=>({...v,servidorIdx:quienSacaPrimero,servidorInicialIdx:quienSacaPrimero}));
+                                setPartidoIniciado(true);
+                                puntoInicioRef.current = Date.now();
+                                inicioSetRef.current = 0;
+                                hablar("Inicia el partido. Saca "+obtenerNombreServidor(quienSacaPrimero));
+                            }} className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-display text-2xl tracking-widest shadow-xl transition-colors">
+                                EMPEZAR PARTIDO
+                            </button>
+                        </div>
+                    </div>
+
+                    {mostrarAjustes && (
+                        <div className="fixed inset-0 bg-black/90 z-[2000] flex items-center justify-center p-8 backdrop-blur-xl">
+                            <div className="bg-white rounded-[3rem] p-10 w-full max-w-lg overflow-y-auto max-h-[90vh] text-slate-900">
+                                <h2 className="font-display text-4xl tracking-widest mb-8">AJUSTES</h2>
+                                <div className="space-y-8">
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Modo de uso</h3>
+                                        <button onClick={()=>setModoArbitro(v=>!v)}
+                                            className={`w-full p-5 rounded-2xl border-2 flex justify-between items-center transition-all ${modoArbitro?'border-indigo-600 bg-indigo-50':'bg-slate-50 border-slate-200'}`}>
+                                            <div className="text-left">
+                                                <div className="font-bold text-slate-800">Modo árbitro</div>
+                                                <div className="text-xs text-slate-400 mt-0.5">Pide el tipo de punto al anotar</div>
+                                            </div>
+                                            <div className={`w-12 h-6 rounded-full transition-colors relative ${modoArbitro?'bg-indigo-600':'bg-slate-300'}`}>
+                                                <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${modoArbitro?'translate-x-7':'translate-x-1'}`}/>
+                                            </div>
+                                        </button>
+                                        {!modoArbitro && <p className="text-xs text-slate-400 mt-2 px-1">Por defecto: toque directo suma el punto (ideal para jugadores)</p>}
+                                        {modoArbitro && <p className="text-xs text-indigo-500 mt-2 px-1">Activo: cada punto mostrará Winner / Ace / Error / Doble Falta</p>}
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Mapeo de mando</h3>
+                                        {['p1','p2','undo'].map(k=>(
+                                            <button key={k} onClick={()=>setObjMapeo(k)}
+                                                className={`w-full p-5 mb-3 rounded-2xl border-2 flex justify-between items-center transition-all ${objMapeo===k?'border-indigo-600 bg-indigo-50 animate-pulse':'bg-slate-50 border-slate-200'}`}>
+                                                <span className="font-bold">{k==='p1'?team1Name:k==='p2'?team2Name:'Deshacer'}</span>
+                                                <span className="text-xs font-bold text-slate-400 bg-slate-100 px-3 py-1 rounded-full">{mapeo[k].v!==null?`Botón ${mapeo[k].v}`:'Presiona...'}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Voz</h3>
+                                        {['volume','rate','pitch'].map(param=>(
+                                            <div key={param} className="mb-5">
+                                                <div className="flex justify-between text-slate-500 font-bold text-xs uppercase tracking-widest mb-2">
+                                                    <span>{{volume:'Volumen',rate:'Velocidad',pitch:'Tono'}[param]}</span>
+                                                    <span>{voiceSettings[param]}</span>
+                                                </div>
+                                                <input type="range" min="0.1" max={param==='volume'?'1':'2'} step="0.1"
+                                                    value={voiceSettings[param]}
+                                                    onChange={e=>setVoiceSettings({...voiceSettings,[param]:parseFloat(e.target.value)})}
+                                                    className="w-full"/>
+                                            </div>
+                                        ))}
+                                        <button onClick={()=>hablar("Prueba de sonido Stadium Pro")}
+                                            className="w-full py-3 border-2 border-indigo-600 text-indigo-600 font-bold rounded-xl text-sm">Probar audio</button>
+                                    </div>
+                                </div>
+                                <button onClick={()=>setMostrarAjustes(false)} className="w-full py-5 bg-slate-900 text-white rounded-2xl font-display text-2xl tracking-widest mt-8">LISTO</button>
+                            </div>
+                        </div>
+                    )}
+                    {mostrarHistory && <HistoryPanel onClose={()=>setMostrarHistory(false)}/>}
+
+                    {/* Panel diagnóstico Bluetooth */}
+                    {mostrarBT && (
+                        <div className="fixed inset-0 bg-black/90 z-[2000] flex items-center justify-center p-8 backdrop-blur-xl">
+                            <div className="bg-white rounded-[3rem] p-8 w-full max-w-lg text-slate-900">
+                                <div className="flex items-center gap-3 mb-6">
+                                    <Icon name="Bluetooth" size={22} className="text-indigo-600"/>
+                                    <h2 className="font-display text-3xl tracking-widest">BLUETOOTH</h2>
+                                </div>
+
+                                <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 mb-5 space-y-1">
+                                    <p className="text-xs font-bold text-indigo-700 uppercase tracking-widest">Cómo funciona</p>
+                                    <p className="text-sm text-slate-600">Presiona cualquier botón del control. Aquí verás qué tecla recibe la app.</p>
+                                </div>
+
+                                <div className="bg-slate-50 rounded-2xl p-4 mb-5">
+                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Teclas detectadas</p>
+                                    {btLog.length === 0
+                                        ? <p className="text-slate-400 text-sm text-center py-4 italic">Presiona un botón del control...</p>
+                                        : btLog.map((l,i) => (
+                                            <div key={i} className={`flex justify-between items-center py-2 border-b border-slate-100 ${i===0?'opacity-100':'opacity-40'}`}>
+                                                <span className="font-mono font-bold text-indigo-600 text-lg">{l.key}</span>
+                                                <span className="text-slate-400 text-xs font-mono">{l.code}</span>
+                                                <span className="text-slate-300 text-xs">{i===0?'← ahora':''}</span>
+                                            </div>
+                                        ))
+                                    }
+                                </div>
+
+                                <div className="bg-slate-900 rounded-2xl p-4 mb-6 space-y-2">
+                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-2">Mapeo actual</p>
+                                    <div className="flex justify-between text-sm">
+                                        <span className="text-slate-400">Botón arriba (1 clic)</span>
+                                        <span className="text-indigo-400 font-bold">→ Punto J1</span>
+                                    </div>
+                                    <div className="flex justify-between text-sm">
+                                        <span className="text-slate-400">Botón arriba (2 clics)</span>
+                                        <span className="text-green-400 font-bold">→ Punto J2</span>
+                                    </div>
+                                    <div className="flex justify-between text-sm">
+                                        <span className="text-slate-400">Botón abajo</span>
+                                        <span className="text-red-400 font-bold">→ Deshacer</span>
+                                    </div>
+                                </div>
+
+                                <div className="flex gap-3">
+                                    <button onClick={()=>setBtLog([])} className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-bold text-sm">
+                                        Limpiar log
+                                    </button>
+                                    <button onClick={()=>setMostrarBT(false)} className="flex-1 py-4 bg-slate-900 text-white rounded-2xl font-bold text-sm">
+                                        Cerrar
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+
+            // ─── MATCH VIEW ─────────────────────────────────────────────
+            const lbls = ["0","15","30","40","AD"];
+            return (
+                <div className="h-screen w-screen bg-slate-950 flex flex-col overflow-hidden text-white">
+                    <header className="h-[10vh] px-8 flex justify-between items-center bg-slate-900/90 border-b border-white/5 z-50 shrink-0">
+                        <div className="flex items-center gap-3">
+                            <Icon name="Play" size={20} className="text-indigo-400"/>
+                            <span className="font-display text-2xl tracking-[0.4em]">STADIUM <span className="text-indigo-400">PRO</span></span>
+                        </div>
+                        <div className="flex gap-3 items-center">
+                            <div className="bg-white/5 px-5 h-10 rounded-full flex items-center gap-2 border border-white/10">
+                                <Icon name="Timer" size={18} className="text-indigo-400"/>
+                                <span className="font-mono font-bold text-lg">{formatClock(tiempoPartido)}</span>
+                            </div>
+                            <button onClick={()=>setMostrarStats(true)} className="h-10 px-5 rounded-full bg-indigo-600 flex items-center gap-2 font-bold text-xs uppercase tracking-widest">
+                                <Icon name="BarChart3" size={16}/> Stats
+                            </button>
+                            <button onClick={()=>setMostrarHistory(true)} className="h-10 w-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
+                                <Icon name="History" size={18}/>
+                            </button>
+                            <button onClick={undo} className="h-10 w-10 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xl">
+                                <Icon name="Undo2" size={18}/>
+                            </button>
+                            <button onClick={()=>setMostrarAjustes(true)}
+                                className={`h-10 w-10 rounded-full flex items-center justify-center ${controlConectado?'bg-green-500 animate-pulse':'bg-white/5 border border-white/10'}`}>
+                                <Icon name="Settings" size={18}/>
+                            </button>
+                            <button onClick={()=>setMostrarReset(true)} className="h-10 w-10 rounded-full bg-red-600/20 text-red-500 flex items-center justify-center">
+                                <Icon name="RotateCcw" size={18}/>
+                            </button>
+                        </div>
+                    </header>
+
+                    <main className="flex-1 flex flex-col gap-2 p-2 bg-black/10 min-h-0">
+                        {[1,2].map(n => {
+                            const srv = puntos.servidorIdx%2===(n-1);
+                            const pName = n===1?team1Name:team2Name;
+                            const pScore = n===1?puntos.p1:puntos.p2;
+                            const gScore = n===1?puntos.g1:puntos.g2;
+                            const sScore = n===1?puntos.s1:puntos.s2;
+                            return (
+                                <button key={n} onClick={()=>{ if(!puntos.finalizado) { modoArbitro ? setPendingPoint(n) : addPoint(n); } }}
+                                    className={`flex-1 flex items-center justify-between px-10 rounded-[3rem] border-4 transition-all duration-700 active:scale-[0.98] ${srv?'bg-white/10 border-white/20 shadow-3xl':'opacity-15 grayscale border-transparent scale-95'}`}>
+                                    <div className="flex flex-col items-start gap-1 text-left">
+                                        <div className="flex items-center gap-6">
+                                            <div className={`w-10 h-10 rounded-full shrink-0 ${srv?'bg-yellow-400 shadow-[0_0_80px_rgba(250,204,21,1)] animate-pulse border-4 border-white':'bg-slate-800'}`}/>
+                                            <span className="font-display text-[5rem] tracking-widest leading-none uppercase truncate max-w-[38vw]">{pName}</span>
+                                        </div>
+                                        <div className="flex items-center gap-8 ml-16">
+                                            <span className="text-indigo-400 font-bold text-2xl tracking-widest uppercase opacity-70 leading-none">SETS: {sScore}</span>
+                                            <span className="text-slate-500 font-bold text-xl uppercase tracking-tighter opacity-50">Sirve: {obtenerNombreServidor(puntos.servidorIdx)}</span>
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-10 items-center">
+                                        <div className="text-center leading-none">
+                                            <span className="medium-games text-white">{gScore}</span>
+                                            <span className="block text-base font-bold text-slate-500 uppercase tracking-widest mt-2">JUEGOS</span>
+                                        </div>
+                                        <div className={`massive-score aspect-square rounded-[4rem] flex items-center justify-center shadow-3xl ${puntos.tieBreak?'bg-red-600 rotate-2':(n===1?'bg-indigo-600':'bg-slate-300')} transition-all min-w-[25vh]`}>
+                                            <span className={`font-display leading-none drop-shadow-2xl ${n===1||puntos.tieBreak?'text-white':'text-slate-950'}`}>
+                                                {puntos.tieBreak?pScore:lbls[pScore]}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </button>
+                            );
+                        })}
+                    </main>
+
+                    <footer className="h-[12vh] w-full bg-slate-900 border-t-4 border-white/5 flex items-center justify-between px-10 z-50 shrink-0">
+                        <div className="flex gap-5 items-center max-w-[50%] overflow-x-auto no-scrollbar">
+                            <div className="flex flex-col border-r border-white/10 pr-5 shrink-0">
+                                <span className="text-indigo-400 font-bold text-[9px] uppercase tracking-widest leading-none mb-1">SETS</span>
+                                <span className="text-indigo-400 font-bold text-[9px] uppercase tracking-widest leading-none">ANT.</span>
+                            </div>
+                            {puntos.historialSets.length===0
+                                ? <span className="text-xs uppercase opacity-10 font-bold tracking-widest">En curso...</span>
+                                : puntos.historialSets.map((s,i)=>(
+                                    <div key={i} className="bg-white/5 px-5 py-3 rounded-3xl border border-white/5 flex flex-col items-center gap-1 shrink-0">
+                                        <span className="text-[9px] font-bold text-indigo-400 leading-none">SET {i+1}</span>
+                                        <div className="flex gap-2 text-3xl font-display leading-none">
+                                            <span className={s.p1>s.p2?"text-white":"opacity-30 text-indigo-400"}>{s.p1}</span>
+                                            <span className={s.p2>s.p1?"text-white":"opacity-30 text-indigo-400"}>{s.p2}</span>
+                                        </div>
+                                    </div>
+                                ))}
+                        </div>
+                        <div className="flex gap-6 border-l border-white/10 pl-8 shrink-0">
+                            <div className="text-right">
+                                <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block mb-1">Puntos</span>
+                                <span className="text-2xl font-bold leading-none">
+                                    <span className="text-indigo-400">{puntos.ptsTotal1}</span>
+                                    <span className="text-slate-700 text-lg mx-1">/</span>
+                                    <span className="text-white">{puntos.ptsTotal2}</span>
+                                </span>
+                            </div>
+                            <div className="text-right">
+                                <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block mb-1">BP</span>
+                                <span className="text-2xl font-bold leading-none text-indigo-400">{puntos.p1BPG}/{puntos.p1BPT} — {puntos.p2BPG}/{puntos.p2BPT}</span>
+                            </div>
+                            <div className="text-right">
+                                <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block mb-1">Prom. pt</span>
+                                <span className="text-2xl font-bold leading-none text-slate-300">
+                                    {puntos.tiemposPuntos&&puntos.tiemposPuntos.length>0
+                                        ? formatClock(Math.round(puntos.tiemposPuntos.reduce((a,b)=>a+b,0)/puntos.tiemposPuntos.length))
+                                        : '—'}
+                                </span>
+                            </div>
+                        </div>
+                    </footer>
+
+                    {/* Court change */}
+                    {puntos.cambioCancha && !puntos.finalizado && (
+                        <div className="fixed top-[45%] left-1/2 -translate-x-1/2 bg-yellow-400 text-black px-10 py-6 rounded-[3rem] flex items-center gap-6 shadow-[0_0_120px_rgba(250,204,21,0.8)] animate-bounce border-8 border-white z-[1000]">
+                            <Icon name="Info" size={56}/>
+                            <span className="font-display text-5xl tracking-widest leading-none">CAMBIO DE LADO</span>
+                        </div>
+                    )}
+
+                    {/* Point type */}
+                    {pendingPoint && (
+                        <PointTypeModal
+                            onSelect={()=>{ addPoint(pendingPoint); setPendingPoint(null); }}
+                            onClose={()=>setPendingPoint(null)}
+                        />
+                    )}
+
+                    {/* Stats */}
+                    {mostrarStats && (
+                        <StatsPanel puntos={puntos} jugadores={jugadores} tiempoPartido={tiempoPartido}
+                            isDoubles={isDoubles} onClose={()=>setMostrarStats(false)}
+                            onExport={()=>exportCard(puntos,jugadores,tiempoPartido,isDoubles)}/>
+                    )}
+
+                    {/* History */}
+                    {mostrarHistory && <HistoryPanel onClose={()=>setMostrarHistory(false)}/>}
+
+                    {/* Reset */}
+                    {mostrarReset && (
+                        <div className="fixed inset-0 bg-black/98 z-[3000] flex items-center justify-center p-12">
+                            <div className="bg-white rounded-[4rem] p-14 max-w-lg w-full text-center space-y-8 shadow-2xl text-slate-900">
+                                <h3 className="font-display text-6xl tracking-widest">¿REINICIAR?</h3>
+                                <div className="flex flex-col gap-4">
+                                    <button onClick={()=>{ setPuntos(INITIAL_SCORE); setPartidoIniciado(false); setMostrarReset(false); setHistorialAcciones([]); setTiempoPartido(0); setTiempoSet(0); puntoInicioRef.current=null; inicioSetRef.current=0; }}
+                                        className="py-7 bg-red-600 text-white rounded-[2.5rem] font-display text-4xl tracking-widest">
+                                        SÍ, REINICIAR
+                                    </button>
+                                    <button onClick={()=>setMostrarReset(false)}
+                                        className="py-7 bg-slate-100 text-slate-500 rounded-[2.5rem] font-display text-3xl tracking-widest">
+                                        ATRÁS
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* In-game settings */}
+                    {mostrarAjustes && (
+                        <div className="fixed inset-0 bg-black/95 z-[2000] flex items-center justify-center p-8 backdrop-blur-xl">
+                            <div className="bg-white rounded-[3rem] p-10 w-full max-w-lg shadow-2xl overflow-y-auto max-h-[90vh] text-slate-900">
+                                <h2 className="font-display text-4xl tracking-widest mb-8">AJUSTES</h2>
+                                <div className="space-y-8">
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Modo de uso</h3>
+                                        <button onClick={()=>setModoArbitro(v=>!v)}
+                                            className={`w-full p-5 rounded-2xl border-2 flex justify-between items-center transition-all ${modoArbitro?'border-indigo-600 bg-indigo-50':'bg-slate-50 border-slate-200'}`}>
+                                            <div className="text-left">
+                                                <div className="font-bold text-slate-800">Modo árbitro</div>
+                                                <div className="text-xs text-slate-400 mt-0.5">Pide el tipo de punto al anotar</div>
+                                            </div>
+                                            <div className={`w-12 h-6 rounded-full transition-colors relative ${modoArbitro?'bg-indigo-600':'bg-slate-300'}`}>
+                                                <div className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${modoArbitro?'translate-x-7':'translate-x-1'}`}/>
+                                            </div>
+                                        </button>
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Mapeo de mando</h3>
+                                        {['p1','p2','undo'].map(k=>(
+                                            <button key={k} onClick={()=>setObjMapeo(k)}
+                                                className={`w-full p-5 mb-3 rounded-2xl border-2 flex justify-between items-center transition-all ${objMapeo===k?'border-indigo-600 bg-indigo-50 animate-pulse':'bg-slate-50 border-slate-200'}`}>
+                                                <span className="font-bold">{k==='p1'?team1Name:k==='p2'?team2Name:'Deshacer'}</span>
+                                                <span className="text-xs font-bold text-slate-400 bg-slate-100 px-3 py-1 rounded-full">{mapeo[k].v!==null?`Botón ${mapeo[k].v}`:'Presiona...'}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Voz</h3>
+                                        {['volume','rate','pitch'].map(param=>(
+                                            <div key={param} className="mb-5">
+                                                <div className="flex justify-between text-slate-500 font-bold text-xs uppercase tracking-widest mb-2">
+                                                    <span>{{volume:'Volumen',rate:'Velocidad',pitch:'Tono'}[param]}</span>
+                                                    <span>{voiceSettings[param]}</span>
+                                                </div>
+                                                <input type="range" min="0.1" max={param==='volume'?'1':'2'} step="0.1"
+                                                    value={voiceSettings[param]}
+                                                    onChange={e=>setVoiceSettings({...voiceSettings,[param]:parseFloat(e.target.value)})}
+                                                    className="w-full"/>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                                <button onClick={()=>setMostrarAjustes(false)} className="w-full py-5 bg-slate-900 text-white rounded-2xl font-display text-2xl tracking-widest mt-8">LISTO</button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('app'));
+        root.render(<App />);
+    </script>
+</body>
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js')
+                    .then(reg => console.log('SW registrado:', reg.scope))
+                    .catch(err => console.log('SW error:', err));
+            });
+        }
+    </script>
+</body>
+</html>
